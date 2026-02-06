@@ -1,0 +1,124 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database for Clientes
+  postgres:
+    image: postgres:15-alpine
+    container_name: postgres-clientes
+    environment:
+      POSTGRES_DB: clientesdb
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - seguros-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # MySQL Database for Planes and Polizas
+  mysql:
+    image: mysql:8.0
+    container_name: mysql-seguros
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: planesdb
+    ports:
+      - "3311:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./init-mysql.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - seguros-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Cliente Service (PostgreSQL)
+  cliente-service:
+    build: ./cliente-service
+    container_name: cliente-service
+    ports:
+      - "8081:8081"
+    environment:
+      DATABASE_URL: jdbc:postgresql://postgres:5432/clientesdb
+      DATABASE_USERNAME: postgres
+      DATABASE_PASSWORD: postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - seguros-network
+    restart: on-failure
+
+  # PlanSeguro Service (MySQL)
+  planseguro-service:
+    build: ./planseguro-service
+    container_name: planseguro-service
+    ports:
+      - "8082:8082"
+    environment:
+      DATABASE_URL: jdbc:mysql://mysql:3306/planesdb?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true
+      DATABASE_USERNAME: root
+      DATABASE_PASSWORD: root
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - seguros-network
+    restart: on-failure
+
+  # Poliza Service (MySQL)
+  poliza-service:
+    build: ./poliza-service
+    container_name: poliza-service
+    ports:
+      - "8083:8083"
+    environment:
+      DATABASE_URL: jdbc:mysql://mysql:3306/polizasdb?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true
+      DATABASE_USERNAME: root
+      DATABASE_PASSWORD: root
+      CLIENTE_SERVICE_URL: http://cliente-service:8081
+      PLANSEGURO_SERVICE_URL: http://planseguro-service:8082
+    depends_on:
+      mysql:
+        condition: service_healthy
+      cliente-service:
+        condition: service_started
+      planseguro-service:
+        condition: service_started
+    networks:
+      - seguros-network
+    restart: on-failure
+
+  # Frontend (React + Nginx)
+  frontend:
+    build: ./frontend
+    container_name: frontend-seguros
+    ports:
+      - "3000:80"
+    environment:
+      REACT_APP_CLIENTE_API: http://localhost:8081/api/clientes
+      REACT_APP_PLAN_API: http://localhost:8082/api/planes
+      REACT_APP_POLIZA_API: http://localhost:8083/api/polizas
+    depends_on:
+      - cliente-service
+      - planseguro-service
+      - poliza-service
+    networks:
+      - seguros-network
+
+volumes:
+  postgres_data:
+  mysql_data:
+
+networks:
+  seguros-network:
+    driver: bridge
